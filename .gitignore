@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# 环境 & 依赖
+.env
+.venv/
+venv/
+env/
+
+# 数据文件（爬取结果）
+data/*.json
+data/*.csv
+
+# IDE
+.vscode/
+.idea/
+
+# macOS
+.DS_Store

@@ -197,21 +197,18 @@ def main():
         default="France",
         help="国家队测试目标（--target nt 时使用，默认 France）",
     )
-    parser.add_argument(
-        "--no-browser-cookies", action="store_true",
-        help="不注入 Chrome Cookie（调试用）",
-    )
     args = parser.parse_args()
 
-    spider = FBrefSpider(use_browser_cookies=not args.no_browser_cookies)
+    spider = FBrefSpider()
     results = {}
 
     offline_only = args.target in ("filter", "placeholder")
     if not offline_only:
         print("=" * 60)
-        print("FBref 网络测试前置要求：")
-        print("  1. 在本机 Chrome 打开 https://fbref.com（使 cf_clearance 生效）")
-        print("  2. 必须在本机 Terminal 运行，不能通过远程/沙箱环境")
+        print("FBref 网络测试说明：")
+        print("  - 使用 undetected_chromedriver（真实 Chrome 窗口）绕过 Cloudflare")
+        print("  - 首次运行会弹出 Chrome 窗口（勿关闭）并等约 14s 解挑战")
+        print("  - 必须在本机运行，不能在无头服务器/沙箱环境")
         print("  3. 每次请求间隔 4s（FBref 限速）")
         print("  如只做离线测试：python tests/test_fbref_spider.py --target filter")
         print("=" * 60 + "\n")

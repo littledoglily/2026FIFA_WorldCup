@@ -115,62 +115,113 @@ class PlayerSeasonStats:
 class FBrefSpider:
     """FBref 数据采集器"""
 
-    def __init__(self, season: str = SEASON, use_browser_cookies: bool = True):
-        """
-        use_browser_cookies=True（默认）：从本地 Chrome 读取 cf_clearance 注入
-            → 需要先在 Chrome 打开 https://fbref.com 使 Cloudflare 生成 cookie
-            → 仅在与 Chrome 同一台机器运行时有效（cookie 绑定 IP）
-        use_browser_cookies=False：纯 requests，适合已配置代理的服务器环境
-        """
-        self.season = season
-        self.session = requests.Session()
-        self.session.headers.update(HEADERS)
+    # FBref 启用了 Cloudflare JS Challenge，纯 HTTP 客户端无法通过。
+    # 使用 DrissionPage（CDP 直驱 Chrome，无需 WebDriver 补丁）绕过 CF 挑战。
+    # 首次调用 _get 时惰性初始化，Chrome 窗口在整个 spider 生命周期内保持开启。
 
-        if use_browser_cookies:
-            self._inject_browser_cookies()
+    def __init__(self, season: str = SEASON):
+        self.season = season
+        self._page = None   # DrissionPage.ChromiumPage，惰性初始化
+
+    def __del__(self):
+        self._close_browser()
+
+    def _close_browser(self):
+        try:
+            if self._page is not None:
+                self._page.quit()
+                self._page = None
+        except Exception:
+            pass
+
+    def _get_page(self):
+        """获取或（重）建 DrissionPage browser"""
+        from DrissionPage import ChromiumPage, ChromiumOptions  # type: ignore
+        if self._page is None:
+            co = ChromiumOptions()
+            co.set_argument("--no-sandbox")
+            self._page = ChromiumPage(addr_or_opts=co)
+            logger.info("DrissionPage 浏览器已启动")
+        return self._page
 
     # ── 内部工具 ──────────────────────────────────────────────
 
     def _get(self, url: str) -> Optional[str]:
-        """带重试的 GET 请求"""
+        """用 DrissionPage 获取页面 HTML，自动等待 CF 挑战 + 页面完整渲染"""
         for attempt in range(3):
             try:
-                resp = self.session.get(url, timeout=20)
-                if resp.status_code == 429:
-                    wait = 60 * (attempt + 1)
-                    logger.warning(f"Rate limited, waiting {wait}s…")
-                    time.sleep(wait)
-                    continue
-                resp.raise_for_status()
+                page = self._get_page()
+                page.get(url)
+                # 等待 CF JS 挑战通过（最多 30s，每 5s 检查一次）
+                for _ in range(6):
+                    title = page.title
+                    if "Just a moment" not in title and "请稍候" not in title:
+                        break
+                    time.sleep(5)
+                if "Internal Server Error" in page.title:
+                    logger.error(f"FBref 500: {url}")
+                    return None
+                # CF 通过后等待页面主体内容渲染完成
+                # FBref 的 table 用 JS 异步注入，需额外等待
+                page.wait.doc_loaded()
+                time.sleep(2)   # 额外缓冲给 JS 渲染
+                html = page.html
                 time.sleep(REQUEST_DELAY)
-                return resp.text
-            except requests.RequestException as e:
+                logger.debug(f"Fetched: {url} ({len(html)} bytes)")
+                return html
+            except Exception as e:
                 logger.error(f"Request failed ({attempt+1}/3): {url} — {e}")
+                self._close_browser()
                 time.sleep(10)
         return None
 
     def _parse_table(self, html: str, table_id: str) -> Optional[pd.DataFrame]:
-        """从 HTML 中提取指定 id 的表格，返回 DataFrame"""
-        try:
-            # FBref 部分表格藏在注释中，需要先解开
-            html = html.replace("<!--", "").replace("-->", "")
-            tables = pd.read_html(StringIO(html), attrs={"id": table_id})
+        """从 HTML 中提取指定 id 的表格，返回 DataFrame。
+
+        国家队页面的 table id 带赛事后缀（如 stats_standard_6），
+        精确匹配失败时自动 fallback 到前缀匹配（stats_standard_*）。
+        """
+        import re as _re
+        # FBref 部分表格藏在注释中，需要先解开
+        html = html.replace("<!--", "").replace("-->", "")
+
+        def _to_df(tables):
             if not tables:
                 return None
             df = tables[0]
-            # 去除多级列头的第一层（FBref 特有结构）
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = [
                     f"{b}" if str(a).startswith("Unnamed") else f"{a}_{b}"
                     for a, b in df.columns
                 ]
-            # 删除合计行 / 分组行
             if "Rk" in df.columns:
                 df = df[pd.to_numeric(df["Rk"], errors="coerce").notna()]
             return df.reset_index(drop=True)
+
+        try:
+            # 先精确匹配
+            tables = pd.read_html(StringIO(html), attrs={"id": table_id})
+            df = _to_df(tables)
+            if df is not None:
+                return df
+        except Exception:
+            pass
+
+        # fallback：在 <table> 标签上做前缀匹配
+        # 适用于国家队页（table id = stats_standard_6 等赛事后缀变体）
+        try:
+            matches = _re.findall(
+                rf'<table[^>]*id="({_re.escape(table_id)}_\w+)"',
+                html
+            )
+            if matches:
+                actual_id = matches[0]
+                logger.debug(f"Table id fallback: {table_id} → {actual_id}")
+                tables = pd.read_html(StringIO(html), attrs={"id": actual_id})
+                return _to_df(tables)
         except Exception as e:
             logger.error(f"Table parse error [{table_id}]: {e}")
-            return None
+        return None
 
     # ── 各类型统计表采集 ─────────────────────────────────────
 
@@ -380,31 +431,6 @@ class FBrefSpider:
         logger.info(f"\n✅ 总计采集 {len(result)} 名球员")
         return result
 
-    def _inject_browser_cookies(self) -> None:
-        """从本地 Chrome 读取 FBref cookie（含 cf_clearance）注入 session"""
-        try:
-            import browser_cookie3
-            jar = browser_cookie3.chrome(domain_name=".fbref.com")
-            cookies = {c.name: c.value for c in jar}
-            if not cookies:
-                logger.warning("未找到 FBref Chrome Cookie，请先在 Chrome 打开 fbref.com")
-                return
-            self.session.cookies.update(cookies)
-            has_cf = "cf_clearance" in cookies
-            logger.info(
-                f"注入 Chrome Cookie: {len(cookies)} 个"
-                f"{'（含 cf_clearance ✅）' if has_cf else '（无 cf_clearance ⚠️）'}"
-            )
-            if not has_cf:
-                logger.warning(
-                    "缺少 cf_clearance，FBref 可能仍然 403。"
-                    "请在 Chrome 打开 https://fbref.com 再重试。"
-                )
-        except ImportError:
-            logger.warning("browser_cookie3 未安装: pip install browser-cookie3")
-        except Exception as e:
-            logger.warning(f"Cookie 读取失败（将尝试无 Cookie 模式）: {e}")
-
     # ── 国家队专项方法 ────────────────────────────────────────
 
     def fetch_national_team_squad(self, team_name: str) -> list[dict]:
@@ -533,18 +559,19 @@ class FBrefSpider:
 
 
 # ── FBref 国家队页面 ID ───────────────────────────────────────
-# URL 格式: https://fbref.com/en/squads/{squad_id}/{name}-Stats
-# 标记 ✓ = 已人工验证；? = 占位符，使用前到以下地址确认：
-#   https://fbref.com/en/search/search.fcgi?search={国家名}
+# URL 格式: https://fbref.com/en/squads/{squad_id}/{slug}-Stats
+# squad_id 通过访问 https://fbref.com/en/country/{CODE}/{Name}-Football 中的
+#   history 链接确认（格式: /en/squads/{id}/history/{slug}-Stats-and-History）
+# 标记 ✓ = 已通过 FBref 国家队目录页自动验证；? = 占位符，需人工确认
 FBREF_NATIONAL_TEAMS: dict[str, tuple[str, str]] = {
-    "France":       ("d9341042", "France"),       # ✓
-    "Germany":      ("adfa7c5a", "Germany"),      # ✓
-    "Spain":        ("53a2f082", "Spain"),         # ✓
-    "England":      ("cce3b5ed", "England"),      # ✓
-    "Portugal":     ("bef8abf9", "Portugal"),     # ✓
-    "Italy":        ("fb08621b", "Italy"),        # ✓
-    "Argentina":    ("f9fddd6e", "Argentina"),    # ✓
-    "Brazil":       ("cf704090", "Brazil"),       # ✓
+    "France":       ("b1b36dcd", "France-Men"),      # ✓ 2026-05-27
+    "Germany":      ("c1e40422", "Germany-Men"),     # ✓ 2026-05-27
+    "Spain":        ("b561dd30", "Spain-Men"),       # ✓ 2026-05-27
+    "England":      ("1862c019", "England-Men"),     # ✓ 2026-05-27
+    "Portugal":     ("4a1b4ea8", "Portugal-Men"),    # ✓ 2026-05-27
+    "Italy":        ("998c5958", "Italy-Men"),       # ✓ 2026-05-27
+    "Argentina":    ("f9fddd6e", "Argentina-Men"),   # ✓ 2026-05-27
+    "Brazil":       ("304635c3", "Brazil-Men"),      # ✓ 2026-05-27
     # ── 以下 squad_id 为占位符，需人工验证后替换 ──
     "Netherlands":  ("f3b4f130", "Netherlands"),  # ?
     "Belgium":      ("f2e0a4af", "Belgium"),      # ?
