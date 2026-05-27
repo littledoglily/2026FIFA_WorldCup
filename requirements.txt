@@ -10,6 +10,15 @@ lxml>=5.1.0           # BS4 HTML 解析器
 pandas>=2.2.0         # FBref read_html 表格解析
 html5lib>=1.1
 
+# ── FBref 反爬（Cloudflare 绕过）────────────────────────────
+# FBref 启用了 Cloudflare Bot Fight Mode，纯 requests 会 403
+# 三个方案按优先级排列，spider 自动选择：
+cloudscraper>=1.2.71      # 方案1：模拟浏览器请求头（轻量）
+curl_cffi>=0.7.0          # 方案2：Chrome TLS 指纹模拟（更强）
+playwright>=1.44.0        # 方案3：真实 Chromium 浏览器（最强，较重）
+browser-cookie3>=0.19.1   # 从本机 Chrome 读取 cf_clearance cookie（本地开发推荐）
+# 注意：playwright 安装后需额外运行：python -m playwright install chromium
+
 # ── AI 模型客户端（按需安装，见 ai_engine/model_client.py）──
 # Claude
 anthropic>=0.28.0

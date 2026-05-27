@@ -36,20 +36,34 @@ LEAGUES = {
     "J1 League":            25,
 }
 
-FBREF_BASE = "https://fbref.com/en/comps"
-SEASON     = "2024-2025"
+FBREF_BASE        = "https://fbref.com/en/comps"   # 联赛统计用
+FBREF_SQUADS_BASE = "https://fbref.com/en/squads"  # 国家队/俱乐部页用
+SEASON            = "2024-2025"
 
-# 请求间隔（避免被封，FBref 有速率限制）
+# 请求间隔（FBref Cloudflare 限速，低于 3s 容易 429/403）
 REQUEST_DELAY = 4.0
 
+# 尽量模拟真实浏览器，减少 403
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     ),
-    "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://fbref.com/",
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;"
+        "q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
+    ),
+    "Accept-Language":  "en-US,en;q=0.9",
+    "Accept-Encoding":  "gzip, deflate, br",
+    "Connection":       "keep-alive",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest":   "document",
+    "Sec-Fetch-Mode":   "navigate",
+    "Sec-Fetch-Site":   "none",
+    "Sec-Fetch-User":   "?1",
+    "Referer":          "https://www.google.com/",  # 来自搜索引擎更真实
+    "DNT":              "1",
 }
 
 
@@ -101,10 +115,19 @@ class PlayerSeasonStats:
 class FBrefSpider:
     """FBref 数据采集器"""
 
-    def __init__(self, season: str = SEASON):
+    def __init__(self, season: str = SEASON, use_browser_cookies: bool = True):
+        """
+        use_browser_cookies=True（默认）：从本地 Chrome 读取 cf_clearance 注入
+            → 需要先在 Chrome 打开 https://fbref.com 使 Cloudflare 生成 cookie
+            → 仅在与 Chrome 同一台机器运行时有效（cookie 绑定 IP）
+        use_browser_cookies=False：纯 requests，适合已配置代理的服务器环境
+        """
         self.season = season
         self.session = requests.Session()
         self.session.headers.update(HEADERS)
+
+        if use_browser_cookies:
+            self._inject_browser_cookies()
 
     # ── 内部工具 ──────────────────────────────────────────────
 
@@ -357,6 +380,31 @@ class FBrefSpider:
         logger.info(f"\n✅ 总计采集 {len(result)} 名球员")
         return result
 
+    def _inject_browser_cookies(self) -> None:
+        """从本地 Chrome 读取 FBref cookie（含 cf_clearance）注入 session"""
+        try:
+            import browser_cookie3
+            jar = browser_cookie3.chrome(domain_name=".fbref.com")
+            cookies = {c.name: c.value for c in jar}
+            if not cookies:
+                logger.warning("未找到 FBref Chrome Cookie，请先在 Chrome 打开 fbref.com")
+                return
+            self.session.cookies.update(cookies)
+            has_cf = "cf_clearance" in cookies
+            logger.info(
+                f"注入 Chrome Cookie: {len(cookies)} 个"
+                f"{'（含 cf_clearance ✅）' if has_cf else '（无 cf_clearance ⚠️）'}"
+            )
+            if not has_cf:
+                logger.warning(
+                    "缺少 cf_clearance，FBref 可能仍然 403。"
+                    "请在 Chrome 打开 https://fbref.com 再重试。"
+                )
+        except ImportError:
+            logger.warning("browser_cookie3 未安装: pip install browser-cookie3")
+        except Exception as e:
+            logger.warning(f"Cookie 读取失败（将尝试无 Cookie 模式）: {e}")
+
     # ── 国家队专项方法 ────────────────────────────────────────
 
     def fetch_national_team_squad(self, team_name: str) -> list[dict]:
@@ -379,7 +427,8 @@ class FBrefSpider:
             )
             return []
 
-        url = f"{FBREF_BASE}/{squad_id}/{slug}-Stats"
+        # 国家队页用 /en/squads/，联赛统计页用 /en/comps/
+        url = f"{FBREF_SQUADS_BASE}/{squad_id}/{slug}-Stats"
         logger.info(f"[NT Squad] {team_name}  {url}")
         html = self._get(url)
         if html is None:
