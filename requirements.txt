@@ -1,0 +1,32 @@
+# ============================================================
+# requirements.txt — 本地开发 / 数据采集 / AI 推理
+# 不含 Redis / PostgreSQL（见 requirements-infra.txt）
+# ============================================================
+
+# ── 数据采集层 ──────────────────────────────────────────────
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=5.1.0           # BS4 HTML 解析器
+pandas>=2.2.0         # FBref read_html 表格解析
+html5lib>=1.1
+
+# ── AI 模型客户端（按需安装，见 ai_engine/model_client.py）──
+# Claude
+anthropic>=0.28.0
+# OpenAI / Azure OpenAI
+openai>=1.30.0
+# Google Gemini
+google-generativeai>=0.7.0
+# 通用 HTTP（自定义 API 端点）
+httpx>=0.27.0
+
+# ── 工具库 ───────────────────────────────────────────────────
+python-dotenv>=1.0.0
+tenacity>=8.2.0       # 重试装饰器
+pydantic>=2.6.0       # 数据结构校验
+
+# ── 开发 & 测试 ──────────────────────────────────────────────
+pytest>=8.1.0
+pytest-asyncio>=0.23.0
+black>=24.3.0
+ruff>=0.4.0
