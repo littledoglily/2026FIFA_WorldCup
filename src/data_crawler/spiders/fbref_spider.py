@@ -357,14 +357,116 @@ class FBrefSpider:
         logger.info(f"\n✅ 总计采集 {len(result)} 名球员")
         return result
 
+    # ── 国家队专项方法 ────────────────────────────────────────
+
+    def fetch_national_team_squad(self, team_name: str) -> list[dict]:
+        """
+        从 FBref 国家队页面采集球员数据（含国际赛出场/进球/助攻）
+        这是"谁在这支国家队踢球"的权威来源
+
+        返回格式与 fetch_standard_stats 一致，可直接与联赛数据合并
+        """
+        if team_name not in FBREF_NATIONAL_TEAMS:
+            logger.warning(f"未配置 FBref ID: {team_name}，跳过")
+            return []
+
+        squad_id, slug = FBREF_NATIONAL_TEAMS[team_name]
+
+        if self._is_placeholder_id(squad_id):
+            logger.warning(
+                f"[{team_name}] FBref squad_id={squad_id!r} 尚未验证，"
+                f"请到 https://fbref.com/en/search/search.fcgi?search={slug} 确认后更新"
+            )
+            return []
+
+        url = f"{FBREF_BASE}/{squad_id}/{slug}-Stats"
+        logger.info(f"[NT Squad] {team_name}  {url}")
+        html = self._get(url)
+        if html is None:
+            return []
+
+        df = self._parse_table(html, "stats_standard")
+        if df is None:
+            return []
+
+        results = []
+        for _, row in df.iterrows():
+            try:
+                results.append({
+                    "name":        str(row.get("Player", "")),
+                    "nationality": team_name,
+                    "position":    str(row.get("Pos", "")),
+                    "squad":       str(row.get("Squad", "")),
+                    "league":      str(row.get("Comp", "")),
+                    "age":         self._to_int(row.get("Age")),
+                    "nt_caps":     self._to_int(row.get("MP")),
+                    "nt_goals":    self._to_float(row.get("Gls")),
+                    "nt_assists":  self._to_float(row.get("Ast")),
+                    "nt_minutes":  self._to_int(str(row.get("Min", "0")).replace(",", "")),
+                    "data_source": f"fbref_nt_{squad_id}",
+                })
+            except Exception as e:
+                logger.debug(f"NT row error: {e}")
+
+        logger.info(f"  ✓ {len(results)} players for {team_name}")
+        return results
+
+    def crawl_all_national_teams(self) -> dict[str, list[dict]]:
+        """
+        采集所有已配置国家队的 FBref 国家队页数据
+        返回 {team_name: [player_dict, ...]}，跳过占位符 ID 的球队
+        """
+        result: dict[str, list[dict]] = {}
+        total = len(FBREF_NATIONAL_TEAMS)
+        for i, team_name in enumerate(FBREF_NATIONAL_TEAMS, 1):
+            logger.info(f"[{i}/{total}] 国家队: {team_name}")
+            players = self.fetch_national_team_squad(team_name)
+            if players:
+                result[team_name] = players
+        logger.info(f"✅ 已采集 {len(result)} 支国家队国际赛数据")
+        return result
+
+    def filter_by_wc_nations(self, league_data: list[dict]) -> list[dict]:
+        """
+        从联赛数据中过滤出48支参赛国球员
+        nationality 字段来自 FBref，格式为 3 字母代码（如 "fr FRA"）
+        """
+        WC_NATIONS = {
+            "FRA", "GER", "ESP", "ENG", "POR", "NED", "BEL", "ITA",
+            "CRO", "SUI", "SRB", "AUT", "DEN", "POL", "UKR", "TUR",
+            "ARG", "BRA", "URU", "COL", "ECU", "CHI",
+            "USA", "MEX", "CAN", "CRC", "PAN", "JAM",
+            "JPN", "KOR", "KSA", "AUS", "IRN", "IRQ", "QAT", "CHN",
+            "MAR", "SEN", "NGA", "CMR", "EGY", "GHA", "TUN", "ALG", "RSA",
+            "NZL",
+        }
+        filtered = []
+        for player in league_data:
+            nat_raw = str(player.get("nationality", "")).upper().strip()
+            nat_code = nat_raw[-3:] if len(nat_raw) >= 3 else ""
+            if nat_code in WC_NATIONS:
+                filtered.append(player)
+        logger.info(f"WC 国籍过滤: {len(league_data)} → {len(filtered)} 名球员")
+        return filtered
+
     # ── 工具函数 ──────────────────────────────────────────────
 
     @staticmethod
     def _extract_player_id(row) -> str:
-        """尝试从行数据中提取 FBref player ID（需要 HTML 原始链接）"""
-        # 在 read_html 模式下无法直接拿到 href，返回空字符串
-        # 如需精确 ID 可切换 BeautifulSoup 模式
         return ""
+
+    @staticmethod
+    def _is_placeholder_id(squad_id: str) -> bool:
+        """已知占位符 ID 集合，真实 ID 需到 FBref 确认后从此集合移除"""
+        PLACEHOLDERS = {
+            "f3b4f130", "f2e0a4af", "7c24e2a6", "4da0e3e7", "67fc6cce",
+            "0b51c08c", "f678a1bd", "caefd1e6", "b6f1e8e5", "5b4a6e3d",
+            "5e3abee1", "efb2e1e2", "8a6b5e4c", "5e7c2a1b", "7f95e09f",
+            "9c2e8d3a", "2e4b6c8d", "a3b2c1d0", "7e6d5c4b", "1a2b3c4d",
+            "9f8e7d6c", "5b4a3c2d", "2c3d4e5f", "6a7b8c9d", "4e5f6a7b",
+            "8c9d0e1f", "0a1b2c3d", "3e4f5a6b",
+        }
+        return squad_id in PLACEHOLDERS
 
     @staticmethod
     def _to_int(val) -> int:
@@ -381,6 +483,51 @@ class FBrefSpider:
             return 0.0
 
 
+# ── FBref 国家队页面 ID ───────────────────────────────────────
+# URL 格式: https://fbref.com/en/squads/{squad_id}/{name}-Stats
+# 标记 ✓ = 已人工验证；? = 占位符，使用前到以下地址确认：
+#   https://fbref.com/en/search/search.fcgi?search={国家名}
+FBREF_NATIONAL_TEAMS: dict[str, tuple[str, str]] = {
+    "France":       ("d9341042", "France"),       # ✓
+    "Germany":      ("adfa7c5a", "Germany"),      # ✓
+    "Spain":        ("53a2f082", "Spain"),         # ✓
+    "England":      ("cce3b5ed", "England"),      # ✓
+    "Portugal":     ("bef8abf9", "Portugal"),     # ✓
+    "Italy":        ("fb08621b", "Italy"),        # ✓
+    "Argentina":    ("f9fddd6e", "Argentina"),    # ✓
+    "Brazil":       ("cf704090", "Brazil"),       # ✓
+    # ── 以下 squad_id 为占位符，需人工验证后替换 ──
+    "Netherlands":  ("f3b4f130", "Netherlands"),  # ?
+    "Belgium":      ("f2e0a4af", "Belgium"),      # ?
+    "Croatia":      ("7c24e2a6", "Croatia"),      # ?
+    "Switzerland":  ("4da0e3e7", "Switzerland"),  # ?
+    "Serbia":       ("67fc6cce", "Serbia"),       # ?
+    "Austria":      ("0b51c08c", "Austria"),      # ?
+    "Denmark":      ("f678a1bd", "Denmark"),      # ?
+    "Poland":       ("caefd1e6", "Poland"),       # ?
+    "Ukraine":      ("b6f1e8e5", "Ukraine"),      # ?
+    "Turkey":       ("5b4a6e3d", "Turkey"),       # ?
+    "Uruguay":      ("5e3abee1", "Uruguay"),      # ?
+    "Colombia":     ("efb2e1e2", "Colombia"),     # ?
+    "Ecuador":      ("8a6b5e4c", "Ecuador"),      # ?
+    "Chile":        ("5e7c2a1b", "Chile"),        # ?
+    "USA":          ("7f95e09f", "United-States"), # ?
+    "Mexico":       ("9c2e8d3a", "Mexico"),       # ?
+    "Canada":       ("2e4b6c8d", "Canada"),       # ?
+    "Japan":        ("a3b2c1d0", "Japan"),        # ?
+    "South Korea":  ("7e6d5c4b", "South-Korea"), # ?
+    "Saudi Arabia": ("1a2b3c4d", "Saudi-Arabia"), # ?
+    "Australia":    ("9f8e7d6c", "Australia"),    # ?
+    "Iran":         ("5b4a3c2d", "Iran"),         # ?
+    "Morocco":      ("2c3d4e5f", "Morocco"),      # ?
+    "Senegal":      ("6a7b8c9d", "Senegal"),      # ?
+    "Nigeria":      ("4e5f6a7b", "Nigeria"),      # ?
+    "Cameroon":     ("8c9d0e1f", "Cameroon"),     # ?
+    "Egypt":        ("0a1b2c3d", "Egypt"),        # ?
+    "Ghana":        ("3e4f5a6b", "Ghana"),        # ?
+}
+
+
 # ── 快速测试入口 ──────────────────────────────────────────────
 if __name__ == "__main__":
     import json
@@ -391,3 +538,11 @@ if __name__ == "__main__":
     sample = list(data.values())[:3]
     print(json.dumps(sample, ensure_ascii=False, indent=2))
     print(f"\n共 {len(data)} 名球员")
+
+    # 测试国家队页（France 已验证 ID）
+    nt_data = spider.fetch_national_team_squad("France")
+    print(f"\n法国国家队: {len(nt_data)} 名球员")
+
+    # 测试联赛数据国籍过滤
+    filtered = spider.filter_by_wc_nations(list(data.values()))
+    print(f"英超 WC 球员: {len(filtered)} / {len(data)}")

@@ -88,6 +88,23 @@ WC2026_TEAMS = {
 
 
 @dataclass
+class CoachInfo:
+    """球队主教练信息"""
+    name:           str  = ""
+    tm_coach_id:    int  = 0
+    nationality:    str  = ""
+    age:            int  = 0
+    appointed:      str  = ""   # 上任日期 "2023-07-01"
+    contract_until: str  = ""   # 合同到期
+    # 执教历史（简要）
+    previous_clubs: list = None
+
+    def __post_init__(self):
+        if self.previous_clubs is None:
+            self.previous_clubs = []
+
+
+@dataclass
 class PlayerInjuryInfo:
     """球员伤停/停赛信息"""
     name:               str  = ""
@@ -332,6 +349,178 @@ class TransfermarktSpider:
         squad    = self.fetch_squad(slug, tid)
         injuries = self.fetch_team_injuries(slug, tid)
         return {"squad": squad, "injuries": [vars(i) for i in injuries]}
+
+    # ── 教练采集 ──────────────────────────────────────────────
+
+    def fetch_coach(self, team_slug: str, team_id: int) -> CoachInfo:
+        """
+        采集球队主教练信息
+        URL: /[team-slug]/staff/verein/[id]
+        说明：Transfermarkt "Staff" 页包含主教练 + 助教 + 体能团队
+              本方法只取 head coach（职位含 "head coach" 或 "cheftrainer"）
+        """
+        url = f"{TM_BASE}/{team_slug}/staff/verein/{team_id}"
+        logger.info(f"[Coach] {url}")
+        soup = self._get(url)
+
+        coach = CoachInfo()
+        if soup is None:
+            return coach
+
+        # TM staff 页面每行格式：照片 | 姓名 | 职位 | 国籍 | 年龄 | 上任时间
+        staff_table = soup.select_one("table.items")
+        if staff_table is None:
+            logger.warning(f"未找到 staff 表格: {url}")
+            return coach
+
+        for row in staff_table.select("tr.odd, tr.even"):
+            cells = row.select("td")
+            if len(cells) < 4:
+                continue
+
+            # 职位列（通常第3列）
+            role_tag = cells[2] if len(cells) > 2 else None
+            role_text = role_tag.text.strip().lower() if role_tag else ""
+
+            # 只取主教练
+            if not any(kw in role_text for kw in (
+                "head coach", "cheftrainer", "manager",
+                "first team coach", "hoofdtrainer"
+            )):
+                continue
+
+            try:
+                # 姓名
+                name_tag = row.select_one("td.hauptlink a")
+                if name_tag is None:
+                    continue
+                coach.name = name_tag.text.strip()
+                href = name_tag.get("href", "")
+                id_match = re.search(r"/trainer/(\d+)", href)
+                if id_match:
+                    coach.tm_coach_id = int(id_match.group(1))
+
+                # 国籍
+                nat_img = row.select_one("img.flaggenrahmen")
+                if nat_img:
+                    coach.nationality = nat_img.get("title", "")
+
+                # 年龄（通常在第4列，格式 "55 (01.04.1969)"）
+                age_text = cells[3].text.strip() if len(cells) > 3 else ""
+                age_match = re.search(r"^\d+", age_text)
+                if age_match:
+                    coach.age = int(age_match.group())
+
+                # 上任日期（通常在第5列）
+                if len(cells) > 4:
+                    coach.appointed = cells[4].text.strip()
+
+                # 合同到期（通常在第6列）
+                if len(cells) > 5:
+                    coach.contract_until = cells[5].text.strip()
+
+                logger.info(f"  ✓ 主教练: {coach.name} ({coach.nationality})")
+                break   # 找到第一个主教练即停止
+
+            except Exception as e:
+                logger.debug(f"Coach row error: {e}")
+
+        return coach
+
+    def fetch_wc_squad_official(self, team_slug: str, team_id: int) -> list[dict]:
+        """
+        采集世界杯正式报名名单（26人）
+        Transfermarkt 在赛事临近时会专门列出国际赛名单页
+        URL: /[team-slug]/kader/verein/[id]/saison_id/2026/wettbewerb_id/WM
+
+        注意：此 URL 在世界杯名单公布后（约赛前3周）才会有数据
+              名单公布前 fetch_squad() 返回的是俱乐部级别大名单（约30-40人）
+        """
+        url = (
+            f"{TM_BASE}/{team_slug}/kader/verein/{team_id}"
+            f"/saison_id/2026/wettbewerb_id/WM"
+        )
+        logger.info(f"[WC Official Squad] {url}")
+        soup = self._get(url)
+        if soup is None:
+            logger.warning("名单未公布或 URL 结构变化，回退到俱乐部大名单")
+            return self.fetch_squad(team_slug, team_id)
+
+        # 解析逻辑与 fetch_squad 相同
+        players = []
+        table = soup.select_one("table.items")
+        if table is None:
+            logger.warning("未找到名单表格，回退到俱乐部大名单")
+            return self.fetch_squad(team_slug, team_id)
+
+        for row in table.select("tr.odd, tr.even"):
+            try:
+                name_tag = row.select_one("td.hauptlink a")
+                if name_tag is None:
+                    continue
+                name  = name_tag.text.strip()
+                href  = name_tag.get("href", "")
+                pid   = int(re.search(r"/spieler/(\d+)", href).group(1))
+
+                nat_tags = row.select("td.zentriert img.flaggenrahmen")
+                nationality = nat_tags[0]["title"] if nat_tags else ""
+
+                # 号码（世界杯名单会显示球衣号码）
+                number_tag = row.select_one("div.rn_nummer")
+                shirt_number = number_tag.text.strip() if number_tag else ""
+
+                pos_cell = row.select("td.zentriert")
+                position = pos_cell[1].text.strip() if len(pos_cell) > 1 else ""
+
+                players.append({
+                    "name":          name,
+                    "tm_player_id":  pid,
+                    "nationality":   nationality,
+                    "position":      position,
+                    "shirt_number":  shirt_number,
+                    "profile_url":   f"{TM_BASE}{href}",
+                    "squad_type":    "wc_official",  # 区分正式名单 vs 俱乐部名单
+                })
+            except Exception as e:
+                logger.debug(f"WC squad row error: {e}")
+
+        logger.info(f"  ✓ {len(players)} 名正式大名单球员")
+        return players
+
+    def crawl_full_team_info(self, team_name: str) -> dict:
+        """
+        采集单支球队的完整信息：名单 + 教练 + 伤停
+        返回结构直接对应后续 PlayerParser 需要的数据格式
+        """
+        if team_name not in WC2026_TEAMS:
+            raise ValueError(f"未知球队: {team_name}")
+        slug, tid = WC2026_TEAMS[team_name]
+
+        squad    = self.fetch_squad(slug, tid)
+        coach    = self.fetch_coach(slug, tid)
+        injuries = self.fetch_team_injuries(slug, tid)
+
+        return {
+            "team":     team_name,
+            "coach":    vars(coach),
+            "squad":    squad,                             # 球员列表
+            "injuries": [vars(i) for i in injuries],      # 当前伤停/停赛
+        }
+
+    def crawl_all_wc_full(self) -> dict[str, dict]:
+        """
+        采集48队完整信息（球员 + 教练 + 伤停）
+        返回 {team_name: {coach, squad, injuries}}
+        """
+        results = {}
+        total = len(WC2026_TEAMS)
+        for i, (team_name, _) in enumerate(WC2026_TEAMS.items(), 1):
+            logger.info(f"\n[{i}/{total}] {team_name}")
+            try:
+                results[team_name] = self.crawl_full_team_info(team_name)
+            except Exception as e:
+                logger.error(f"{team_name} 采集失败: {e}")
+        return results
 
     # ── 工具函数 ──────────────────────────────────────────────
 
