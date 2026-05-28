@@ -9,6 +9,7 @@ import time
 import logging
 import pandas as pd
 import requests
+from datetime import datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -47,6 +48,9 @@ REQUEST_DELAY = 4.0
 
 # 爬取结果输出根目录（data/country/ 和 data/league/ 子目录）
 DATA_DIR = Path(__file__).parent.parent.parent.parent / "data"
+
+# CF cookie 缓存文件（方案B：cookie 复用，避免每次启动浏览器）
+COOKIE_CACHE_PATH = DATA_DIR / ".fbref_cookies.json"
 
 # 尽量模拟真实浏览器，减少 403
 HEADERS = {
@@ -140,24 +144,108 @@ class FBrefSpider:
             pass
 
     def _get_page(self):
-        """获取或（重）建 DrissionPage browser"""
+        """获取或（重）建 DrissionPage browser。
+        不使用屏幕外参数：CF JS Challenge 依赖 document.hasFocus()，
+        屏幕外窗口在 macOS 无法获得 focus，会导致 CF 不放行。
+        浏览器仅在 cookie 缓存过期时才启动，CF 自动过关（约 10s），无需人工操作。
+        """
         from DrissionPage import ChromiumPage, ChromiumOptions  # type: ignore
         if self._page is None:
             co = ChromiumOptions()
             co.set_argument("--no-sandbox")
             self._page = ChromiumPage(addr_or_opts=co)
-            logger.info("DrissionPage 浏览器已启动")
+            logger.info("DrissionPage browser started (CF cookie expired, auto-challenge)")
         return self._page
+
+    # ── Cookie 缓存（方案B）────────────────────────────────────
+
+    def _load_cookie_cache(self) -> Optional[dict]:
+        """读取 CF cookie 缓存。缓存不存在或已过期返回 None。"""
+        if not COOKIE_CACHE_PATH.exists():
+            return None
+        try:
+            data = json.loads(COOKIE_CACHE_PATH.read_text(encoding="utf-8"))
+            expires_at = datetime.fromisoformat(data["expires_at"])
+            if datetime.now() >= expires_at:
+                logger.info("Cookie cache expired, will re-challenge via browser")
+                return None
+            remaining = int((expires_at - datetime.now()).total_seconds() / 60)
+            logger.debug(f"Cookie cache valid ({remaining} min remaining)")
+            return data
+        except Exception as e:
+            logger.warning(f"Cookie cache read error: {e}")
+            return None
+
+    def _save_cookie_cache(self, page) -> None:
+        """DrissionPage 通过 CF 后，把 cookies 写入缓存文件。"""
+        try:
+            cookies_raw = page.cookies()
+            cookie_dict = {}
+            cf_expires = None
+            for c in cookies_raw:
+                name  = c.get("name", "")
+                value = c.get("value", "")
+                if name:
+                    cookie_dict[name] = value
+                if name == "cf_clearance":
+                    exp = c.get("expires", 0)
+                    if exp and exp > 0:
+                        cf_expires = datetime.fromtimestamp(exp)
+
+            # 优先用 cf_clearance 的真实过期时间，否则保守取 25 分钟
+            expires_at = cf_expires or (datetime.now() + timedelta(minutes=25))
+            ua = page.run_js("return navigator.userAgent") or HEADERS["User-Agent"]
+
+            COOKIE_CACHE_PATH.write_text(json.dumps({
+                "cookies":    cookie_dict,
+                "user_agent": ua,
+                "expires_at": expires_at.isoformat(),
+                "saved_at":   datetime.now().isoformat(),
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            logger.info(f"Cookie cache saved (valid until {expires_at.strftime('%H:%M')})")
+        except Exception as e:
+            logger.warning(f"Cookie cache save failed: {e}")
 
     # ── 内部工具 ──────────────────────────────────────────────
 
-    def _get(self, url: str) -> Optional[str]:
-        """用 DrissionPage 获取页面 HTML，自动等待 CF 挑战 + 页面完整渲染"""
+    def _get_cffi(self, url: str, cache: dict) -> Optional[str]:
+        """方案B Phase-1：用 curl_cffi + 缓存 cookie 直接请求，无需启动浏览器。
+        成功返回 HTML；被 CF 拦截或请求失败返回 None（触发方案A兜底）。
+        """
+        try:
+            from curl_cffi import requests as cffi_requests  # type: ignore
+            session = cffi_requests.Session(impersonate="chrome124")
+            session.headers.update({**HEADERS, "User-Agent": cache["user_agent"]})
+            for name, value in cache["cookies"].items():
+                session.cookies.set(name, value, domain=".fbref.com")
+
+            resp = session.get(url, timeout=20)
+            if resp.status_code != 200:
+                logger.debug(f"curl_cffi: HTTP {resp.status_code}")
+                return None
+
+            html = resp.text
+            # CF challenge 有英文版和中文版，检测任意一个即视为缓存失效
+            CF_SIGNALS = ["Just a moment", "请稍候", "challenge-running", "ray ID"]
+            if any(s in html for s in CF_SIGNALS) or \
+               resp.headers.get("cf-mitigated", "") == "challenge":
+                logger.info("curl_cffi: CF challenge detected (cookie stale), switching to browser")
+                return None
+
+            logger.debug(f"[cookie cache hit] {url} ({len(html)} bytes)")
+            return html
+        except Exception as e:
+            logger.debug(f"curl_cffi error: {e}")
+            return None
+
+    def _get_drission(self, url: str) -> Optional[str]:
+        """方案A Phase-2（兜底）：屏幕外 Chrome 通过 CF 挑战，成功后更新 cookie 缓存。"""
         for attempt in range(3):
             try:
                 page = self._get_page()
                 page.get(url)
-                # 等待 CF JS 挑战通过（最多 30s，每 5s 检查一次）
+                # 等待 CF JS 挑战自动通过（最多 30s）
                 for _ in range(6):
                     title = page.title
                     if "Just a moment" not in title and "请稍候" not in title:
@@ -166,19 +254,32 @@ class FBrefSpider:
                 if "Internal Server Error" in page.title:
                     logger.error(f"FBref 500: {url}")
                     return None
-                # CF 通过后等待页面主体内容渲染完成
-                # FBref 的 table 用 JS 异步注入，需额外等待
                 page.wait.doc_loaded()
-                time.sleep(2)   # 额外缓冲给 JS 渲染
+                time.sleep(2)
                 html = page.html
                 time.sleep(REQUEST_DELAY)
-                logger.debug(f"Fetched: {url} ({len(html)} bytes)")
+                # CF 通过后缓存 cookie，下次请求免启动浏览器
+                self._save_cookie_cache(page)
+                logger.debug(f"[browser fetch] {url} ({len(html)} bytes)")
                 return html
             except Exception as e:
-                logger.error(f"Request failed ({attempt+1}/3): {url} — {e}")
+                logger.error(f"DrissionPage failed ({attempt+1}/3): {url} — {e}")
                 self._close_browser()
                 time.sleep(10)
         return None
+
+    def _get(self, url: str) -> Optional[str]:
+        """两阶段 HTTP 获取：
+        Phase 1  curl_cffi + cookie 缓存  →  无浏览器，毫秒级
+        Phase 2  屏幕外 Chrome（兜底）    →  cookie 过期时自动触发，对用户不可见
+        """
+        cache = self._load_cookie_cache()
+        if cache:
+            html = self._get_cffi(url, cache)
+            if html:
+                return html
+            logger.info("Cookie cache miss → fallback to off-screen browser")
+        return self._get_drission(url)
 
     def _parse_table(self, html: str, table_id: str) -> Optional[pd.DataFrame]:
         """从 HTML 中提取指定 id 的表格，返回 DataFrame。
