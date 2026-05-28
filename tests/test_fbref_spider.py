@@ -60,10 +60,7 @@ def test_national_team(spider: FBrefSpider, team: str = "France") -> bool:
         print(f"  {p['name']:<25} {p['squad']:<20} {p['position']:<6} "
               f"{p['nt_caps']:<6} {p['nt_goals']}")
 
-    # 保存全量数据
-    with open(f"data/test_nt_{team.lower()}.json", "w", encoding="utf-8") as f:
-        json.dump(players, f, ensure_ascii=False, indent=2)
-    _ok(f"全量已保存 → data/test_nt_{team.lower()}.json ({len(players)} 名)")
+    _ok(f"数据已由 spider 保存 → data/country/{team.lower()}/players.json")
 
     return True
 
@@ -100,9 +97,7 @@ def test_league_standard(spider: FBrefSpider) -> bool:
         print(f"  {p['name']:<25} {p['squad']:<20} "
               f"{p['goals']:<5} {p['assists']:<5} {p['xg']}")
 
-    with open("data/test_league_premier.json", "w", encoding="utf-8") as f:
-        json.dump(top5, f, ensure_ascii=False, indent=2)
-    _ok("样本已保存 → data/test_league_premier.json")
+    _ok("数据已由 spider 保存 → data/league/premier_league/players.json")
 
     return True
 

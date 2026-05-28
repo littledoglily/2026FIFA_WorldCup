@@ -4,11 +4,13 @@ FBref Spider
 覆盖字段：进球/助攻/xG/传球成功率/扑救率/对抗/空中球等
 """
 
+import json
 import time
 import logging
 import pandas as pd
 import requests
 from io import StringIO
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -42,6 +44,9 @@ SEASON            = "2024-2025"
 
 # 请求间隔（FBref Cloudflare 限速，低于 3s 容易 429/403）
 REQUEST_DELAY = 4.0
+
+# 爬取结果输出根目录（data/country/ 和 data/league/ 子目录）
+DATA_DIR = Path(__file__).parent.parent.parent.parent / "data"
 
 # 尽量模拟真实浏览器，减少 403
 HEADERS = {
@@ -232,6 +237,7 @@ class FBrefSpider:
         html = self._get(url)
         if html is None:
             return []
+        self._save_raw(html, f"league/{self._slug(league_name)}", "raw_standard.html")
 
         df = self._parse_table(html, "stats_standard")
         if df is None:
@@ -272,6 +278,7 @@ class FBrefSpider:
         html = self._get(url)
         if html is None:
             return []
+        self._save_raw(html, f"league/{self._slug(league_name)}", "raw_passing.html")
 
         df = self._parse_table(html, "stats_passing")
         if df is None:
@@ -300,6 +307,7 @@ class FBrefSpider:
         html = self._get(url)
         if html is None:
             return []
+        self._save_raw(html, f"league/{self._slug(league_name)}", "raw_defense.html")
 
         df = self._parse_table(html, "stats_defense")
         if df is None:
@@ -330,6 +338,7 @@ class FBrefSpider:
         html = self._get(url)
         if html is None:
             return []
+        self._save_raw(html, f"league/{self._slug(league_name)}", "raw_shooting.html")
 
         df = self._parse_table(html, "stats_shooting")
         if df is None:
@@ -358,6 +367,7 @@ class FBrefSpider:
         html = self._get(url)
         if html is None:
             return []
+        self._save_raw(html, f"league/{self._slug(league_name)}", "raw_goalkeeper.html")
 
         df = self._parse_table(html, "stats_keeper")
         if df is None:
@@ -409,6 +419,8 @@ class FBrefSpider:
                         if k not in ("name", "squad") and v not in (0, 0.0, "", None)
                     })
 
+        # 保存合并后的解析结果
+        self._save_parsed(list(merged.values()), f"league/{self._slug(league_name)}", "players.json")
         return merged
 
     def crawl_all_leagues(self) -> list[dict]:
@@ -460,6 +472,9 @@ class FBrefSpider:
         if html is None:
             return []
 
+        # 保存原始网页
+        self._save_raw(html, f"country/{self._slug(team_name)}", "raw.html")
+
         df = self._parse_table(html, "stats_standard")
         if df is None:
             return []
@@ -484,6 +499,8 @@ class FBrefSpider:
                 logger.debug(f"NT row error: {e}")
 
         logger.info(f"  ✓ {len(results)} players for {team_name}")
+        # 保存解析结果
+        self._save_parsed(results, f"country/{self._slug(team_name)}", "players.json")
         return results
 
     def crawl_all_national_teams(self) -> dict[str, list[dict]]:
@@ -556,6 +573,29 @@ class FBrefSpider:
             return float(str(val).replace(",", "").replace("%", ""))
         except (ValueError, TypeError):
             return 0.0
+
+    # ── 存储辅助 ──────────────────────────────────────────────
+
+    @staticmethod
+    def _slug(name: str) -> str:
+        """名称 → 目录名（小写 + 空格换下划线）"""
+        return name.lower().replace(" ", "_")
+
+    def _save_raw(self, html: str, subdir: str, filename: str) -> None:
+        """保存原始网页 HTML 到 data/{subdir}/{filename}"""
+        path = DATA_DIR / subdir
+        path.mkdir(parents=True, exist_ok=True)
+        (path / filename).write_text(html, encoding="utf-8")
+        logger.debug(f"Raw HTML → {path / filename}")
+
+    def _save_parsed(self, data: list, subdir: str, filename: str) -> None:
+        """保存解析结果 JSON 到 data/{subdir}/{filename}"""
+        path = DATA_DIR / subdir
+        path.mkdir(parents=True, exist_ok=True)
+        (path / filename).write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        logger.info(f"Parsed JSON → {path / filename}  ({len(data)} records)")
 
 
 # ── FBref 国家队页面 ID ───────────────────────────────────────

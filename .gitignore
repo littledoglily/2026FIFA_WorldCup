@@ -12,6 +12,8 @@ env/
 # 数据文件（爬取结果）
 data/*.json
 data/*.csv
+data/country/
+data/league/
 
 # IDE
 .vscode/
