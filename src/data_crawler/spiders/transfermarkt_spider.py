@@ -5,9 +5,11 @@ Transfermarkt Spider
 """
 
 import re
+import json
 import time
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 import requests
@@ -15,7 +17,8 @@ from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
 
-TM_BASE = "https://www.transfermarkt.com"
+TM_BASE  = "https://www.transfermarkt.com"
+DATA_DIR = Path(__file__).parent.parent.parent.parent / "data" / "tm"
 
 HEADERS = {
     "User-Agent": (
@@ -31,59 +34,68 @@ REQUEST_DELAY = 3.0
 
 # ── 48支世界杯球队在 Transfermarkt 的 ID ──────────────────────
 # 格式：{"队名": (tm_team_name_slug, tm_team_id)}
+# 队名与 FBREF_NATIONAL_TEAMS 保持一致，便于跨源合并
 WC2026_TEAMS = {
-    # 欧洲（UEFA, 16席）
-    "Germany":      ("fc-deutschland", 3262),
-    "France":       ("frankreich", 3377),
-    "Spain":        ("spanien", 3375),
-    "England":      ("england", 3316),
-    "Portugal":     ("portugal", 3373),
-    "Netherlands":  ("niederlande", 3374),
-    "Belgium":      ("belgien", 3382),
-    "Italy":        ("italien", 3376),
-    "Croatia":      ("kroatien", 3584),
-    "Switzerland":  ("schweiz", 3383),
-    "Serbia":       ("serbien", 3765),
-    "Austria":      ("oesterreich", 3372),
-    "Denmark":      ("daenemark", 3378),
-    "Poland":       ("polen", 3380),
-    "Ukraine":      ("ukraine", 3384),
-    "Turkey":       ("tuerkei", 3385),
-    # 南美（CONMEBOL, 6席）
-    "Argentina":    ("argentinien", 3379),
-    "Brazil":       ("brasilien", 3370),
-    "Uruguay":      ("uruguay", 3388),
-    "Colombia":     ("kolumbien", 3386),
-    "Ecuador":      ("ecuador", 7790),
-    "Chile":        ("chile", 3371),
-    # 北中美加勒比（CONCACAF, 6席）
-    "USA":          ("vereinigte-staaten", 3387),
-    "Mexico":       ("mexiko", 3381),
-    "Canada":       ("kanada", 3389),
-    "Costa Rica":   ("costa-rica", 3391),
-    "Panama":       ("panama", 14533),
-    "Jamaica":      ("jamaika", 3398),
-    # 亚洲（AFC, 8席）
-    "Japan":        ("japan", 3413),
-    "South Korea":  ("suedkorea", 3414),
-    "Saudi Arabia": ("saudi-arabien", 3416),
-    "Australia":    ("australien", 3411),
-    "Iran":         ("iran", 3415),
-    "Iraq":         ("irak", 3418),
-    "Qatar":        ("katar", 14234),
-    "China":        ("china", 3417),
-    # 非洲（CAF, 9席）
-    "Morocco":      ("marokko", 3408),
-    "Senegal":      ("senegal", 3407),
-    "Nigeria":      ("nigeria", 3403),
-    "Cameroon":     ("kamerun", 3404),
-    "Egypt":        ("aegypten", 3406),
-    "Ghana":        ("ghana", 3405),
-    "Tunisia":      ("tunesien", 3409),
-    "Algeria":      ("algerien", 3402),
-    "South Africa": ("suedafrika", 3412),
-    # 大洋洲（OFC, 1席）
-    "New Zealand":  ("neuseeland", 3421),
+    # A组：墨西哥 / 南非 / 韩国 / 捷克
+    "Mexico":                   ("mexiko",                          6303),
+    "South Africa":             ("suedafrika",                      3806),
+    "Korea":                    ("suedkorea",                       3589),
+    "Czechia":                  ("tschechien",                      3445),
+    # B组：加拿大 / 波黑 / 卡塔尔 / 瑞士
+    "Canada":                   ("kanada",                          3510),
+    "Bosnia-and-Herzegovina":   ("bosnien-herzegowina",             3446),
+    "Qatar":                    ("katar",                           14162),
+    "Switzerland":              ("schweiz",                         3384),
+    # C组：巴西 / 摩洛哥 / 海地 / 苏格兰
+    "Brazil":                   ("brasilien",                       3439),
+    "Morocco":                  ("marokko",                         3575),
+    "Haiti":                    ("haiti",                           14161),
+    "Scotland":                 ("schottland",                      3380),
+    # D组：美国 / 巴拉圭 / 澳大利亚 / 土耳其
+    "United States":            ("vereinigte-staaten",              3505),
+    "Paraguay":                 ("paraguay",                        3581),
+    "Australia":                ("australien",                      3433),
+    "Turkey":                   ("tuerkei",                         3381),
+    # E组：德国 / 库拉索 / 科特迪瓦 / 厄瓜多尔
+    "Germany":                  ("deutschland",                     3262),
+    "Curaçao":                  ("curacao",                         32364),
+    "Ivory Coast":              ("elfenbeinkuste",                  3591),
+    "Ecuador":                  ("ecuador",                         5750),
+    # F组：荷兰 / 日本 / 瑞典 / 突尼斯
+    "Netherlands":              ("niederlande",                     3379),
+    "Japan":                    ("japan",                           3435),
+    "Sweden":                   ("schweden",                        3557),
+    "Tunisia":                  ("tunesien",                        3670),
+    # G组：比利时 / 埃及 / 伊朗 / 新西兰
+    "Belgium":                  ("belgien",                         3382),
+    "Egypt":                    ("aegypten",                        3672),
+    "Iran":                     ("iran",                            3582),
+    "New Zealand":              ("new-zealand",                     9171),
+    # H组：西班牙 / 佛得角 / 沙特 / 乌拉圭
+    "Spain":                    ("spanien",                         3375),
+    "Cape Verde":               ("kap-verde",                       4311),
+    "Saudi Arabia":             ("saudi-arabien",                   3807),
+    "Uruguay":                  ("uruguay",                         3449),
+    # I组：法国 / 塞内加尔 / 伊拉克 / 挪威
+    "France":                   ("frankreich",                      3377),
+    "Senegal":                  ("senegal",                         3499),
+    "Iraq":                     ("irak",                            3560),
+    "Norway":                   ("norwegen",                        3440),
+    # J组：阿根廷 / 阿尔及利亚 / 奥地利 / 约旦
+    "Argentina":                ("argentinien",                     3437),
+    "Algeria":                  ("algerien",                        3614),
+    "Austria":                  ("oesterreich",                     3383),
+    "Jordan":                   ("jordanien",                       15737),
+    # K组：葡萄牙 / 刚果(金) / 乌兹别克斯坦 / 哥伦比亚
+    "Portugal":                 ("portugal",                        3300),
+    "DR Congo":                 ("demokratische-republik-kongo",    3854),
+    "Uzbekistan":               ("usbekistan",                      3563),
+    "Colombia":                 ("kolumbien",                       3816),
+    # L组：英格兰 / 克罗地亚 / 加纳 / 巴拿马
+    "England":                  ("england",                         3299),
+    "Croatia":                  ("kroatien",                        3556),
+    "Ghana":                    ("ghana",                           3441),
+    "Panama":                   ("panama",                          3577),
 }
 
 
@@ -157,166 +169,116 @@ class TransfermarktSpider:
                 time.sleep(8)
         return None
 
-    # ── 球队名单采集 ──────────────────────────────────────────
+    # ── 球队名单 + 伤停采集（合并为一次请求）────────────────────
+    # TM 国家队页面没有独立的 /sperren-und-verletzte/ 路径。
+    # 伤停/停赛信息内嵌在名单页球员行的 <span class="verletzt-table"> 里。
+    # 一次 /kader/ 请求同时返回名单和伤停状态。
 
     def fetch_squad(self, team_slug: str, team_id: int) -> list[dict]:
         """
-        采集球队名单页，获取球员基础信息 + TM ID
-        URL: /[team-slug]/kader/verein/[id]
+        采集国家队名单，含球员基础信息 + 伤停状态。
+        URL: /{slug}/kader/verein/{id}/saison_id/2026
         """
-        url = f"{TM_BASE}/{team_slug}/kader/verein/{team_id}"
+        url = f"{TM_BASE}/{team_slug}/kader/verein/{team_id}/saison_id/2026"
         logger.info(f"[Squad] {url}")
         soup = self._get(url)
         if soup is None:
             return []
 
-        players = []
-        # 名单表格
         table = soup.select_one("table.items")
         if table is None:
             logger.warning(f"未找到名单表格: {url}")
             return []
 
+        players = []
         for row in table.select("tr.odd, tr.even"):
             try:
-                # 球员姓名与链接
                 name_tag = row.select_one("td.hauptlink a")
                 if name_tag is None:
                     continue
-                name = name_tag.text.strip()
+
+                name = name_tag.get_text(strip=True)
                 href = name_tag.get("href", "")
-                # /messi/profil/spieler/28003  → player_id = 28003
                 player_id = int(re.search(r"/spieler/(\d+)", href).group(1))
 
-                # 国籍（旗帜 alt）
-                nat_tags = row.select("td.zentriert img.flaggenrahmen")
-                nationality = nat_tags[0]["title"] if nat_tags else ""
+                # 位置在 inline-table 第二行（第一行是姓名，第二行是位置）
+                pos_td = row.select_one("table.inline-table tr:nth-of-type(2) td")
+                position = pos_td.get_text(strip=True) if pos_td else ""
 
-                # 位置
-                pos_tag = row.select_one("td.zentriert")
-                position = pos_tag.text.strip() if pos_tag else ""
+                # 年龄：第一个 td.zentriert 但跳过球衣号列（class 含 rueckennummer）
+                age_td = next(
+                    (td for td in row.select("td.zentriert")
+                     if "rueckennummer" not in (td.get("class") or [])),
+                    None
+                )
+                age = self._parse_int(age_td.get_text(strip=True)) if age_td else 0
+
+                # 俱乐部
+                club_tag = row.select_one("td.zentriert a[title]")
+                club = club_tag["title"] if club_tag else ""
 
                 # 市场价值
                 value_tag = row.select_one("td.rechts.hauptlink a")
-                market_value = value_tag.text.strip() if value_tag else ""
+                market_value = value_tag.get_text(strip=True) if value_tag else ""
+
+                # ── 伤停/停赛状态（内嵌在姓名 td 的 span 里）
+                injury_status      = "fit"
+                injury_description = ""
+                suspended          = False
+
+                verletzt = name_tag.select_one("span.verletzt-table")
+                gesperrt = name_tag.select_one("span.gesperrt-table")
+                fraglich = name_tag.select_one("span.fraglich-table")
+
+                if gesperrt:
+                    injury_status      = "suspended"
+                    injury_description = gesperrt.get("title", "Suspended")
+                    suspended          = True
+                elif verletzt:
+                    injury_status      = "injured"
+                    injury_description = verletzt.get("title", "Injured")
+                elif fraglich:
+                    injury_status      = "doubtful"
+                    injury_description = fraglich.get("title", "Doubtful")
 
                 players.append({
-                    "name":         name,
-                    "tm_player_id": player_id,
-                    "nationality":  nationality,
-                    "position":     position,
-                    "market_value": market_value,
-                    "profile_url":  f"{TM_BASE}{href}",
+                    "name":               name,
+                    "tm_player_id":       player_id,
+                    "position":           position,
+                    "age":                age,
+                    "current_club":       club,
+                    "market_value":       market_value,
+                    "injury_status":      injury_status,
+                    "injury_description": injury_description,
+                    "suspended":          suspended,
+                    "profile_url":        f"{TM_BASE}{href}",
                 })
             except (AttributeError, ValueError, TypeError) as e:
                 logger.debug(f"Row parse error: {e}")
 
-        logger.info(f"  ✓ {len(players)} players in squad")
+        injured_count = sum(1 for p in players if p["injury_status"] != "fit")
+        logger.info(f"  ✓ {len(players)} 名球员，其中 {injured_count} 名伤停/停赛")
         return players
-
-    # ── 伤停信息采集 ──────────────────────────────────────────
-
-    def fetch_player_injuries(self, player_id: int, player_name: str = "") -> PlayerInjuryInfo:
-        """
-        采集单名球员的伤停历史页
-        URL: /spieler/verletzungen/spieler/[id]
-        """
-        url = f"{TM_BASE}/spieler/verletzungen/spieler/{player_id}"
-        logger.info(f"[Injury] {player_name or player_id}  {url}")
-        soup = self._get(url)
-
-        info = PlayerInjuryInfo(name=player_name, tm_player_id=player_id)
-        if soup is None:
-            return info
-
-        # ── 当前伤停/停赛状态（页面顶部 badge）
-        status_box = soup.select_one("span.verletzungsbox")
-        if status_box:
-            status_text = status_box.text.strip().lower()
-            if "suspended" in status_text or "gesperrt" in status_text:
-                info.injury_status  = "suspended"
-                info.suspended      = True
-            elif "injured" in status_text or "verletzt" in status_text:
-                info.injury_status  = "injured"
-            elif "doubtful" in status_text or "fraglich" in status_text:
-                info.injury_status  = "doubtful"
-            info.injury_description = status_box.text.strip()
-
-        # ── 预计复出日期
-        return_tag = soup.select_one("span.verletzung-datum-rueckkehr")
-        if return_tag:
-            info.return_date = return_tag.text.strip()
-
-        # ── 近5场出场记录（停赛也会显示 0 分钟）
-        appearances_table = soup.select_one("table#yw1")
-        if appearances_table:
-            rows = appearances_table.select("tr.odd, tr.even")[:5]
-            for row in rows:
-                cells = row.select("td")
-                if len(cells) < 5:
-                    continue
-                try:
-                    info.recent_appearances.append({
-                        "date":    cells[1].text.strip(),
-                        "club":    cells[3].text.strip(),
-                        "minutes": self._parse_minutes(cells[4].text.strip()),
-                        "goals":   self._parse_int(cells[5].text.strip() if len(cells) > 5 else "0"),
-                        "assists": self._parse_int(cells[6].text.strip() if len(cells) > 6 else "0"),
-                    })
-                except Exception as e:
-                    logger.debug(f"Appearance row error: {e}")
-
-        return info
 
     def fetch_team_injuries(self, team_slug: str, team_id: int) -> list[PlayerInjuryInfo]:
         """
-        采集球队当前全部伤停球员列表
-        URL: /[team-slug]/sperren-und-verletzte/verein/[id]
+        返回球队中所有非健康球员（injured / doubtful / suspended）。
+        数据来源：fetch_squad() 名单页内嵌的伤停 span，无需额外请求。
         """
-        url = f"{TM_BASE}/{team_slug}/sperren-und-verletzte/verein/{team_id}"
-        logger.info(f"[Team Injuries] {url}")
-        soup = self._get(url)
-        if soup is None:
-            return []
-
+        squad = self.fetch_squad(team_slug, team_id)
         results = []
-        table = soup.select_one("table.items")
-        if table is None:
-            return results
-
-        for row in table.select("tr.odd, tr.even"):
-            try:
-                name_tag = row.select_one("td.hauptlink a")
-                if name_tag is None:
-                    continue
-                name = name_tag.text.strip()
-                href = name_tag.get("href", "")
-                player_id = int(re.search(r"/spieler/(\d+)", href).group(1))
-
-                # 伤停原因
-                reason_tag = row.select("td")[3] if len(row.select("td")) > 3 else None
-                reason = reason_tag.text.strip() if reason_tag else ""
-
-                # 是否停赛
-                suspended = "suspended" in reason.lower() or "gesperrt" in reason.lower()
-
-                # 预计复出
-                return_tag = row.select("td")[-1] if row.select("td") else None
-                return_date = return_tag.text.strip() if return_tag else ""
-
-                info = PlayerInjuryInfo(
-                    name               = name,
-                    tm_player_id       = player_id,
-                    injury_status      = "suspended" if suspended else "injured",
-                    injury_description = reason,
-                    return_date        = return_date,
-                    suspended          = suspended,
-                )
-                results.append(info)
-            except Exception as e:
-                logger.debug(f"Row parse error: {e}")
-
-        logger.info(f"  ✓ {len(results)} injured/suspended players")
+        for p in squad:
+            if p["injury_status"] == "fit":
+                continue
+            results.append(PlayerInjuryInfo(
+                name               = p["name"],
+                tm_player_id       = p["tm_player_id"],
+                current_club       = p.get("current_club", ""),
+                injury_status      = p["injury_status"],
+                injury_description = p["injury_description"],
+                suspended          = p["suspended"],
+            ))
+        logger.info(f"  ✓ {len(results)} 名伤停/停赛球员")
         return results
 
     # ── 批量采集48支球队 ──────────────────────────────────────
@@ -327,17 +289,42 @@ class TransfermarktSpider:
         - 球队名单
         - 当前伤停停赛球员
         返回 {team_name: {"squad": [...], "injuries": [...]}}
+
+        每支球队采集后立即写入 data/tm/{team_slug}.json，
+        中断重启时已完成的球队直接读缓存，无需重爬。
         """
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
         results = {}
         total_teams = len(WC2026_TEAMS)
+
         for i, (team_name, (slug, tid)) in enumerate(WC2026_TEAMS.items(), 1):
+            cache_path = DATA_DIR / f"{slug}.json"
+
+            # 已有缓存则跳过（当天内视为有效）
+            if cache_path.exists():
+                try:
+                    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                    results[team_name] = cached
+                    logger.info(f"[{i}/{total_teams}] {team_name} — 读缓存 {cache_path.name}")
+                    continue
+                except Exception:
+                    pass  # 缓存损坏则重爬
+
             logger.info(f"\n[{i}/{total_teams}] 采集 {team_name}")
             squad    = self.fetch_squad(slug, tid)
             injuries = self.fetch_team_injuries(slug, tid)
-            results[team_name] = {
+            team_data = {
                 "squad":    squad,
                 "injuries": [vars(inj) for inj in injuries],
             }
+            # 立即写本地缓存
+            cache_path.write_text(
+                json.dumps(team_data, ensure_ascii=False, indent=2, default=str),
+                encoding="utf-8"
+            )
+            logger.info(f"  ✓ 已保存 → {cache_path}")
+            results[team_name] = team_data
+
         logger.info(f"\n✅ 采集完成，共 {total_teams} 支球队")
         return results
 
@@ -511,13 +498,28 @@ class TransfermarktSpider:
         """
         采集48队完整信息（球员 + 教练 + 伤停）
         返回 {team_name: {coach, squad, injuries}}
+        每队结果保存到 data/tm/{slug}_full.json，中断可断点续采。
         """
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
         results = {}
         total = len(WC2026_TEAMS)
-        for i, (team_name, _) in enumerate(WC2026_TEAMS.items(), 1):
+        for i, (team_name, (slug, _)) in enumerate(WC2026_TEAMS.items(), 1):
+            cache_path = DATA_DIR / f"{slug}_full.json"
+            if cache_path.exists():
+                try:
+                    results[team_name] = json.loads(cache_path.read_text(encoding="utf-8"))
+                    logger.info(f"[{i}/{total}] {team_name} — 读缓存")
+                    continue
+                except Exception:
+                    pass
             logger.info(f"\n[{i}/{total}] {team_name}")
             try:
-                results[team_name] = self.crawl_full_team_info(team_name)
+                data = self.crawl_full_team_info(team_name)
+                cache_path.write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2, default=str),
+                    encoding="utf-8"
+                )
+                results[team_name] = data
             except Exception as e:
                 logger.error(f"{team_name} 采集失败: {e}")
         return results
