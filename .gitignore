@@ -16,8 +16,10 @@ data/country/
 data/league/
 data/fifa_ranking/
 data/tm/
+data/wc2026/
+data/nt_results/
 data/.fbref_cookies.json
-
+data.bak
 # IDE
 .vscode/
 .idea/
