@@ -705,43 +705,66 @@ class FBrefSpider:
 #   history 链接确认（格式: /en/squads/{id}/history/{slug}-Stats-and-History）
 # 标记 ✓ = 已通过 FBref 国家队目录页自动验证；? = 占位符，需人工确认
 FBREF_NATIONAL_TEAMS: dict[str, tuple[str, str]] = {
-    "France":       ("b1b36dcd", "France-Men"),      # ✓ 2026-05-27
-    "Germany":      ("c1e40422", "Germany-Men"),     # ✓ 2026-05-27
-    "Spain":        ("b561dd30", "Spain-Men"),       # ✓ 2026-05-27
-    "England":      ("1862c019", "England-Men"),     # ✓ 2026-05-27
-    "Portugal":     ("4a1b4ea8", "Portugal-Men"),    # ✓ 2026-05-27
-    "Italy":        ("998c5958", "Italy-Men"),       # ✓ 2026-05-27
-    "Argentina":    ("f9fddd6e", "Argentina-Men"),   # ✓ 2026-05-27
-    "Brazil":       ("304635c3", "Brazil-Men"),      # ✓ 2026-05-27
-    # ── 以下 squad_id 为占位符，需人工验证后替换 ──
-    "Netherlands":  ("f3b4f130", "Netherlands"),  # ?
-    "Belgium":      ("f2e0a4af", "Belgium"),      # ?
-    "Croatia":      ("7c24e2a6", "Croatia"),      # ?
-    "Switzerland":  ("4da0e3e7", "Switzerland"),  # ?
-    "Serbia":       ("67fc6cce", "Serbia"),       # ?
-    "Austria":      ("0b51c08c", "Austria"),      # ?
-    "Denmark":      ("f678a1bd", "Denmark"),      # ?
-    "Poland":       ("caefd1e6", "Poland"),       # ?
-    "Ukraine":      ("b6f1e8e5", "Ukraine"),      # ?
-    "Turkey":       ("5b4a6e3d", "Turkey"),       # ?
-    "Uruguay":      ("5e3abee1", "Uruguay"),      # ?
-    "Colombia":     ("efb2e1e2", "Colombia"),     # ?
-    "Ecuador":      ("8a6b5e4c", "Ecuador"),      # ?
-    "Chile":        ("5e7c2a1b", "Chile"),        # ?
-    "USA":          ("7f95e09f", "United-States"), # ?
-    "Mexico":       ("9c2e8d3a", "Mexico"),       # ?
-    "Canada":       ("2e4b6c8d", "Canada"),       # ?
-    "Japan":        ("a3b2c1d0", "Japan"),        # ?
-    "South Korea":  ("7e6d5c4b", "South-Korea"), # ?
-    "Saudi Arabia": ("1a2b3c4d", "Saudi-Arabia"), # ?
-    "Australia":    ("9f8e7d6c", "Australia"),    # ?
-    "Iran":         ("5b4a3c2d", "Iran"),         # ?
-    "Morocco":      ("2c3d4e5f", "Morocco"),      # ?
-    "Senegal":      ("6a7b8c9d", "Senegal"),      # ?
-    "Nigeria":      ("4e5f6a7b", "Nigeria"),      # ?
-    "Cameroon":     ("8c9d0e1f", "Cameroon"),     # ?
-    "Egypt":        ("0a1b2c3d", "Egypt"),        # ?
-    "Ghana":        ("3e4f5a6b", "Ghana"),        # ?
+    # A组  ✓ 2026-05-29
+    "Mexico":               ("b009a548", "Mexico-Men"),                      
+    "South Africa":         ("506f1741", "South-Africa-Men"),
+    "Korea":                ("473f0fbf", "Korea-Republic-Men"),
+    "Czechia":              ("2740937c", "Czechia-Men"),
+    # B组  ✓ 2026-05-29
+    "Canada":                       ("9c6d90a0", "Canada-Men"),
+    "Bosnia-and-Herzegovina":       ("6c5ef1c3", "Bosnia-and-Herzegovina-Men"),
+    "Qatar":                        ("9b696ed1", "Qatar-Men"),
+    "Switzerland":                  ("81021a70", "Switzerland-Men"),
+    # C组  ✓ 2026-05-29
+    "Brazil":                       ("304635c3", "Brazil-Men"),
+    "Morocco":                      ("af41ccda", "Morocco-Men"),
+    "Haiti":                        ("61828292", "Haiti-Men"),
+    "Scotland":                     ("602d3994", "Scotland-Men"),
+    # D组  ✓ 2026-05-29
+    "United States":                ("0f66725b", "United-States-Men"),
+    "Paraguay":                     ("d2043442", "Paraguay-Men"),
+    "Australia":                    ("b90bf4f9", "Australia-Men"),
+    "Turkey":                       ("ac6bcf92", "Turkey-Men"),
+    # E组  ✓ 2026-05-29
+    "Germany":                      ("c1e40422", "Germany-Men"),
+    "Curaçao":                      ("e0f5893a", "Curacao-Men"),
+    "Ivory Coast":                  ("24772b12", "Cote-dIvoire-Men"),
+    "Ecuador":                      ("123acaf8", "Ecuador-Men"),
+    # F组  ✓ 2026-05-29
+    "Netherlands":                  ("5bb5024a", "Netherlands-Men"),
+    "Japan":                        ("ffcf1690", "Japan-Men"),
+    "Sweden":                       ("296f69e7", "Sweden-Men"),
+    "Tunisia":                      ("a7c7562a", "Tunisia-Men"),
+    # G组  ✓ 2026-05-29
+    "Belgium":                      ("361422b9", "Belgium-Men"),
+    "Egypt":                        ("b8889750", "Egypt-Men"),
+    "Iran":                         ("6a08f71e", "IR-Iran-Men"),
+    "New Zealand":                  ("259855f0", "New-Zealand-Men"),
+    # H组  ✓ 2026-05-29
+    "Spain":                        ("b561dd30", "Spain-Men"),
+    "Cape Verde":                   ("31fa6fa6", "Cape-Verde-Men"),
+    "Saudi Arabia":                 ("6e84edac", "Saudi-Arabia-Men"),
+    "Uruguay":                      ("870e020f", "Uruguay-Men"),
+    # I组  ✓ 2026-05-29
+    "France":                       ("b1b36dcd", "France-Men"), 
+    "Senegal":                      ("9ab5c684", "Senegal-Men"),
+    "Iraq":                         ("ec843efd", "Iraq-Men"), 
+    "Norway":                       ("599eba19", "Norway-Men"),
+    # J组  ✓ 2026-05-29
+    "Argentina":                    ("f9fddd6e", "Argentina-Men"),
+    "Algeria":                      ("1e2dba57", "Algeria-Men"),
+    "Austria":                      ("d5121f10", "Austria-Men"),
+    "Jordan":                       ("3e22f0fa", "Jordan-Men"),
+    # K组  ✓ 2026-05-29
+    "Portugal":                     ("4a1b4ea8", "Portugal-Men"),
+    "DR Congo":                     ("9be9f315", "Congo-DR-Men"),
+    "Uzbekistan":                   ("cd389e75", "Uzbekistan-Men"),
+    "Colombia":                     ("ab73cfe5", "Colombia-Men"),
+    # L组  ✓ 2026-05-29
+    "England":                      ("1862c019", "England-Men"),
+    "Croatia":                      ("7b08e376", "Croatia-Men"),
+    "Ghana":                        ("9349828d", "Ghana-Men"),
+    "Panama":                       ("6061a82d", "Panama-Men")
 }
 
 
