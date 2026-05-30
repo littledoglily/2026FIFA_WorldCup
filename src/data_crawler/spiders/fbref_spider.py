@@ -176,8 +176,12 @@ class FBrefSpider:
             logger.warning(f"Cookie cache read error: {e}")
             return None
 
-    def _save_cookie_cache(self, page) -> None:
-        """DrissionPage 通过 CF 后，把 cookies 写入缓存文件。"""
+    def _save_cookie_cache(self, page, extended: bool = False) -> None:
+        """DrissionPage 通过 CF / 登录后，把 cookies 写入缓存文件。
+
+        extended=True  登录态缓存：有效期 48h，下次启动无需重新登录
+        extended=False 匿名缓存：有效期取 cf_clearance 真实过期时间，否则 25 分钟
+        """
         try:
             cookies_raw = page.cookies()
             cookie_dict = {}
@@ -192,20 +196,91 @@ class FBrefSpider:
                     if exp and exp > 0:
                         cf_expires = datetime.fromtimestamp(exp)
 
-            # 优先用 cf_clearance 的真实过期时间，否则保守取 25 分钟
-            expires_at = cf_expires or (datetime.now() + timedelta(minutes=25))
+            if extended:
+                # 登录态：固定 48h，足够完成全联赛采集而无需再次登录
+                expires_at = datetime.now() + timedelta(hours=48)
+            else:
+                expires_at = cf_expires or (datetime.now() + timedelta(minutes=25))
+
             ua = page.run_js("return navigator.userAgent") or HEADERS["User-Agent"]
 
             COOKIE_CACHE_PATH.write_text(json.dumps({
-                "cookies":    cookie_dict,
-                "user_agent": ua,
-                "expires_at": expires_at.isoformat(),
-                "saved_at":   datetime.now().isoformat(),
+                "cookies":       cookie_dict,
+                "user_agent":    ua,
+                "expires_at":    expires_at.isoformat(),
+                "saved_at":      datetime.now().isoformat(),
+                "authenticated": extended,
             }, ensure_ascii=False, indent=2), encoding="utf-8")
 
-            logger.info(f"Cookie cache saved (valid until {expires_at.strftime('%H:%M')})")
+            label = "authenticated, 48h" if extended else f"until {expires_at.strftime('%H:%M')}"
+            logger.info(f"Cookie cache saved ({label})")
         except Exception as e:
             logger.warning(f"Cookie cache save failed: {e}")
+
+    def _is_logged_in(self, page) -> bool:
+        """检测当前 DrissionPage session 是否已登录 FBref。
+        FBref 登录后页面顶部含 /en/users/logout/ 链接；未登录则无此链接。
+        """
+        try:
+            html = page.html or ""
+            return "/en/users/logout/" in html
+        except Exception:
+            return False
+
+    def login(self, timeout: int = 300) -> bool:
+        """交互式 FBref 登录。
+        打开 Chrome 登录页，等待用户完成后保存 48h cookie 缓存。
+
+        用法（一次性设置，后续采集自动复用）：
+            spider = FBrefSpider()
+            spider.login()
+
+        或命令行：
+            python -m src.data_crawler.spiders.fbref_spider --login
+        """
+        page = self._get_page()
+        page.get("https://fbref.com/en/users/signin/")
+
+        # 等待 CF 挑战（如有）
+        for _ in range(6):
+            if "Just a moment" not in page.title and "请稍候" not in page.title:
+                break
+            time.sleep(5)
+
+        print()
+        print("=" * 60)
+        print("  FBref 登录  —  获取 xG / Expected 数据权限")
+        print("=" * 60)
+        print("  1. Chrome 窗口已打开 FBref 登录页")
+        print("  2. 在窗口中输入账号密码并完成登录")
+        print("  3. 登录成功后回到此终端，按 Enter 继续")
+        print(f"  （{timeout}s 内未操作将自动超时）")
+        print("=" * 60)
+
+        import select, sys as _sys
+        try:
+            # 等待用户按 Enter，最长 timeout 秒
+            ready, _, _ = select.select([_sys.stdin], [], [], timeout)
+            if not ready:
+                logger.warning("Login timeout — 未在规定时间内完成登录")
+                return False
+            _sys.stdin.readline()   # 消费 Enter
+        except Exception:
+            input()  # fallback（Windows 不支持 select）
+
+        # 验证是否真的登录了
+        page.wait.doc_loaded()
+        if not self._is_logged_in(page):
+            logger.warning("⚠️  未检测到登录态（/en/users/logout/ 不存在）")
+            logger.warning("   请确认已正确登录，然后重新运行 --login")
+            return False
+
+        self._save_cookie_cache(page, extended=True)
+        print()
+        print("  ✅ 登录成功！Cookie 已缓存 48h，采集过程中无需再次登录")
+        print("  现在可运行：python -m src.data_crawler.spiders.fbref_spider --league la_liga")
+        print()
+        return True
 
     # ── 内部工具 ──────────────────────────────────────────────
 
@@ -239,6 +314,37 @@ class FBrefSpider:
             logger.debug(f"curl_cffi error: {e}")
             return None
 
+    def _wait_for_table_data(self, page, timeout: int = 15) -> str:
+        """等待 FBref 统计表格的数据单元格被 JS 填充完毕后返回 HTML。
+
+        FBref 页面结构分两阶段：
+          1. HTML 骨架（table + th）立即可用
+          2. td 内的数字由 JS 异步注入（包括 xG / Expected 列）
+
+        轮询检测：找一个 data-stat="goals" 的 td，等其文本非空，
+        说明数据注入已完成，此时 xG 列也应该就绪。
+        """
+        POLL_INTERVAL = 1.5
+        steps = int(timeout / POLL_INTERVAL)
+        for i in range(steps):
+            html = page.html
+            # 用简单字符串匹配：stats 表格里 goals td 有数字内容
+            if 'data-stat="goals"' in html:
+                import re as _re
+                # 找第一个有内容的 goals td
+                goals_cells = _re.findall(
+                    r'<td[^>]*data-stat="goals"[^>]*>(\d+)</td>', html
+                )
+                if goals_cells:
+                    # goals 数据已到位；再等 1s 让 xG 列也完成注入
+                    time.sleep(1.0)
+                    logger.debug(f"Table data ready after ~{(i+1)*POLL_INTERVAL:.1f}s")
+                    return page.html
+            time.sleep(POLL_INTERVAL)
+        # 超时：返回当前 HTML，让解析层决定是否有足够字段
+        logger.warning(f"_wait_for_table_data: timeout {timeout}s，以当前 HTML 继续")
+        return page.html
+
     def _get_drission(self, url: str) -> Optional[str]:
         """方案A Phase-2（兜底）：屏幕外 Chrome 通过 CF 挑战，成功后更新 cookie 缓存。"""
         for attempt in range(3):
@@ -255,11 +361,12 @@ class FBrefSpider:
                     logger.error(f"FBref 500: {url}")
                     return None
                 page.wait.doc_loaded()
-                time.sleep(2)
-                html = page.html
+                # 等待 FBref 统计页 JS 渲染完成：
+                # Expected(xG) 列组是异步注入的，轮询直到出现或最多等 15s
+                html = self._wait_for_table_data(page)
                 time.sleep(REQUEST_DELAY)
                 # CF 通过后缓存 cookie，下次请求免启动浏览器
-                self._save_cookie_cache(page)
+                self._save_cookie_cache(page, extended=self._is_logged_in(page))
                 logger.debug(f"[browser fetch] {url} ({len(html)} bytes)")
                 return html
             except Exception as e:
@@ -793,19 +900,63 @@ FBREF_NATIONAL_TEAMS: dict[str, tuple[str, str]] = {
 
 # ── 快速测试入口 ──────────────────────────────────────────────
 if __name__ == "__main__":
-    import json
+    import argparse, json
+
+    parser = argparse.ArgumentParser(description="FBref Spider CLI")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--login",
+        action="store_true",
+        help="交互式登录 FBref，保存 48h cookie（获取 xG 数据必须先执行一次）",
+    )
+    group.add_argument(
+        "--league",
+        metavar="SLUG_OR_ALL",
+        help="采集指定联赛 (如 la_liga / premier_league) 或 all 采集全部",
+    )
+    group.add_argument(
+        "--check-login",
+        action="store_true",
+        help="检查当前 cookie 缓存是否处于登录态",
+    )
+    args = parser.parse_args()
 
     spider = FBrefSpider()
-    # 先只测试英超（league_id=9），验证字段后再跑全部
-    data = spider.crawl_league(9, "Premier League")
-    sample = list(data.values())[:3]
-    print(json.dumps(sample, ensure_ascii=False, indent=2))
-    print(f"\n共 {len(data)} 名球员")
 
-    # 测试国家队页（France 已验证 ID）
-    nt_data = spider.fetch_national_team_squad("France")
-    print(f"\n法国国家队: {len(nt_data)} 名球员")
+    if args.login:
+        ok = spider.login()
+        import sys; sys.exit(0 if ok else 1)
 
-    # 测试联赛数据国籍过滤
-    filtered = spider.filter_by_wc_nations(list(data.values()))
-    print(f"英超 WC 球员: {len(filtered)} / {len(data)}")
+    if args.check_login:
+        cache = spider._load_cookie_cache()
+        if cache is None:
+            print("❌ 无有效 cookie 缓存")
+        elif cache.get("authenticated"):
+            from datetime import datetime
+            exp = datetime.fromisoformat(cache["expires_at"])
+            remaining_h = int((exp - datetime.now()).total_seconds() / 3600)
+            print(f"✅ 已登录，缓存剩余约 {remaining_h}h（到 {exp.strftime('%Y-%m-%d %H:%M')}）")
+        else:
+            print("⚠️  有 cookie 缓存但未登录（仅 CF 匿名 cookie），xG 可能缺失")
+            print("   运行 --login 完成登录后再采集")
+        import sys; sys.exit(0)
+
+    if args.league:
+        slug = args.league.lower().replace(" ", "_")
+        league_map = {n.lower().replace(" ", "_"): (n, i) for n, i in LEAGUES.items()}
+        if slug == "all":
+            spider.crawl_all_leagues()
+        elif slug in league_map:
+            name, lid = league_map[slug]
+            data = spider.crawl_league(lid, name)
+            print(f"✅ {name}: {len(data)} 名球员")
+        else:
+            print(f"未知联赛 slug: {slug}")
+            print(f"可用: {list(league_map.keys())}")
+        import sys; sys.exit(0)
+
+    # 默认：测试英超（快速验证）
+    print("用法: python -m src.data_crawler.spiders.fbref_spider --login")
+    print("      python -m src.data_crawler.spiders.fbref_spider --league la_liga")
+    print("      python -m src.data_crawler.spiders.fbref_spider --league all")
+    print("      python -m src.data_crawler.spiders.fbref_spider --check-login")
