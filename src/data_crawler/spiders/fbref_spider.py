@@ -357,15 +357,17 @@ class FBrefSpider:
                     "squad":          str(row.get("Squad", "")),
                     "league":         league_name,
                     "age":            self._to_int(row.get("Age")),
-                    "games":          self._to_int(row.get("MP")),
-                    "games_starts":   self._to_int(row.get("Starts")),
-                    "minutes":        self._to_int(str(row.get("Min", "0")).replace(",", "")),
-                    "goals":          self._to_float(row.get("Gls")),
-                    "assists":        self._to_float(row.get("Ast")),
-                    "xg":             self._to_float(row.get("xG")),
-                    "xag":            self._to_float(row.get("xAG")),
-                    "goals_per90":    self._to_float(row.get("Gls_Per 90 Minutes", row.get("G/90"))),
-                    "assists_per90":  self._to_float(row.get("Ast_Per 90 Minutes", row.get("A/90"))),
+                    # FBref MultiIndex 拍平后列名带 group 前缀，如 "Playing Time_MP"
+                    "games":          self._to_int(self._col(row, "Playing Time_MP", "MP")),
+                    "games_starts":   self._to_int(self._col(row, "Playing Time_Starts", "Starts")),
+                    "minutes":        self._to_int(str(self._col(row, "Playing Time_Min", "Min") or "0").replace(",", "")),
+                    "goals":          self._to_float(self._col(row, "Performance_Gls", "Gls")),
+                    "assists":        self._to_float(self._col(row, "Performance_Ast", "Ast")),
+                    # xG/xAG 在标准统计页可能缺失（部分联赛/赛季无数据）
+                    "xg":             self._to_float(self._col(row, "Expected_xG", "xG")),
+                    "xag":            self._to_float(self._col(row, "Expected_xAG", "xAG")),
+                    "goals_per90":    self._to_float(self._col(row, "Per 90 Minutes_Gls", "Gls_Per 90 Minutes", "G/90")),
+                    "assists_per90":  self._to_float(self._col(row, "Per 90 Minutes_Ast", "Ast_Per 90 Minutes", "A/90")),
                 })
             except Exception as e:
                 logger.debug(f"Row parse error: {e}")
@@ -391,9 +393,10 @@ class FBrefSpider:
                 results.append({
                     "name":            str(row.get("Player", "")),
                     "squad":           str(row.get("Squad", "")),
-                    "passes_completed": self._to_int(row.get("Cmp")),
-                    "passes_pct":      self._to_float(row.get("Cmp%")),
-                    "key_passes":      self._to_float(row.get("KP")),     # 关键传球
+                    # 传球完成数/成功率在 "Total" 组下
+                    "passes_completed": self._to_int(self._col(row, "Total_Cmp", "Cmp")),
+                    "passes_pct":      self._to_float(self._col(row, "Total_Cmp%", "Cmp%")),
+                    "key_passes":      self._to_float(row.get("KP")),     # 无 group 前缀
                     "passes_into_final_third": self._to_int(row.get("1/3")),
                 })
             except Exception as e:
@@ -420,11 +423,14 @@ class FBrefSpider:
                 results.append({
                     "name":            str(row.get("Player", "")),
                     "squad":           str(row.get("Squad", "")),
-                    "tackles_won":     self._to_int(row.get("TklW")),
-                    "tackles_won_pct": self._to_float(row.get("Tkl%")),
-                    "interceptions":   self._to_int(row.get("Int")),
-                    "clearances":      self._to_int(row.get("Clr")),
-                    "aerials_won":     self._to_int(row.get("Won")),       # 空中球赢得
+                    # 抢断在 "Tackles" 组下
+                    "tackles_won":     self._to_int(self._col(row, "Tackles_TklW", "TklW")),
+                    # Tkl% 在 "Challenges" 组下（进攻性对抗胜率）
+                    "tackles_won_pct": self._to_float(self._col(row, "Challenges_Tkl%", "Tkl%")),
+                    "interceptions":   self._to_int(row.get("Int")),       # 无 group 前缀
+                    "clearances":      self._to_int(row.get("Clr")),       # 无 group 前缀
+                    # 空中球在 misc stats 页，defense 表中不存在，保留字段但值为 0
+                    "aerials_won":     self._to_int(row.get("Won")),
                     "aerials_won_pct": self._to_float(row.get("Won%")),
                 })
             except Exception as e:
@@ -451,10 +457,11 @@ class FBrefSpider:
                 results.append({
                     "name":                  str(row.get("Player", "")),
                     "squad":                 str(row.get("Squad", "")),
-                    "shots_on_target_pct":   self._to_float(row.get("SoT%")),
-                    "shots_per90":           self._to_float(row.get("Sh/90")),
-                    "shots_on_target_per90": self._to_float(row.get("SoT/90")),
-                    "goals_per_shot":        self._to_float(row.get("G/Sh")),
+                    # 射门统计在 "Standard" 组下
+                    "shots_on_target_pct":   self._to_float(self._col(row, "Standard_SoT%", "SoT%")),
+                    "shots_per90":           self._to_float(self._col(row, "Standard_Sh/90", "Sh/90")),
+                    "shots_on_target_per90": self._to_float(self._col(row, "Standard_SoT/90", "SoT/90")),
+                    "goals_per_shot":        self._to_float(self._col(row, "Standard_G/Sh", "G/Sh")),
                 })
             except Exception as e:
                 logger.debug(f"Row parse error: {e}")
@@ -480,11 +487,13 @@ class FBrefSpider:
                 results.append({
                     "name":             str(row.get("Player", "")),
                     "squad":            str(row.get("Squad", "")),
-                    "gk_save_pct":      self._to_float(row.get("Save%")),
-                    "gk_clean_sheets":  self._to_int(row.get("CS")),
-                    "gk_psxg":          self._to_float(row.get("PSxG")),    # Post-Shot xG
-                    "gk_goals_against": self._to_int(row.get("GA")),
-                    "gk_sota":          self._to_int(row.get("SoTA")),      # 面对射正次数
+                    # 门将统计在 "Performance" 组下
+                    "gk_save_pct":      self._to_float(self._col(row, "Performance_Save%", "Save%")),
+                    "gk_clean_sheets":  self._to_int(self._col(row, "Performance_CS", "CS")),
+                    # PSxG 在高级门将统计页(stats_keeper_adv)，标准页没有此列
+                    "gk_psxg":          self._to_float(self._col(row, "PSxG")),
+                    "gk_goals_against": self._to_int(self._col(row, "Performance_GA", "GA")),
+                    "gk_sota":          self._to_int(self._col(row, "Performance_SoTA", "SoTA")),
                 })
             except Exception as e:
                 logger.debug(f"Row parse error: {e}")
@@ -645,6 +654,17 @@ class FBrefSpider:
     # ── 工具函数 ──────────────────────────────────────────────
 
     @staticmethod
+    def _col(row, *keys):
+        """按优先级依次尝试多个列名，返回第一个有效值（非 None/NaN）。
+        用于处理 FBref MultiIndex 拍平后列名带 group 前缀的情况。
+        """
+        for k in keys:
+            v = row.get(k)
+            if v is not None and str(v) not in ("nan", "NaN", ""):
+                return v
+        return None
+
+    @staticmethod
     def _extract_player_id(row) -> str:
         return ""
 
@@ -670,8 +690,11 @@ class FBrefSpider:
 
     @staticmethod
     def _to_float(val) -> float:
+        import math
         try:
-            return float(str(val).replace(",", "").replace("%", ""))
+            result = float(str(val).replace(",", "").replace("%", ""))
+            # NaN/Inf 不是合法 JSON，统一归零
+            return 0.0 if math.isnan(result) or math.isinf(result) else result
         except (ValueError, TypeError):
             return 0.0
 
